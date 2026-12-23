@@ -47,7 +47,13 @@ col_left, col_right = st.columns([1, 1.4])
 with col_left:
     st.subheader("Live Pit-Stand Call Console")
     cur_lap = st.slider("Current Race Lap", 1, params["total_laps"], params["total_laps"] // 2)
-    cur_fuel = st.slider("Remaining Fuel (Laps)", 1, 33, 8)
+    cur_fuel = st.slider(
+    "Remaining Fuel (Laps)",
+    1,
+    params["max_fuel"],
+    min(8, params["max_fuel"]),
+    key=f"fuel_slider_{target_class}"
+)
     cur_flag = st.radio("Current Track Status", ["Green Flag (GF)", "Full Course Yellow (FCY)"], horizontal=True)
     cur_drv = st.radio("Driver Currently in Car", ["Am Driver (Bronze/Silver)", "Pro Closer (Platinum/Gold)"], horizontal=True)
     am_done = st.slider("Am Driver Laps Completed So Far", 0, min_am_laps, 35)
