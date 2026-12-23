@@ -1,148 +1,93 @@
 import numpy as np
 
+# Fuel is tracked in tenths of a push lap, so saving fuel really extends a stint.
+PUSH_BURN, SAVE_BURN = 10, 9
+FCY_BURN = 5  # assumption: a yellow lap uses half the fuel of a green lap
+RACE_SEC = 12 * 3600
+
+def policy_lap(sec_left, params, horizon):
+    """Turns time left on the clock into the policy's lap index."""
+    avg = RACE_SEC / params["total_laps"]
+    togo = np.clip(np.ceil(np.asarray(sec_left) / avg), 1, horizon).astype(int)
+    return horizon - togo + 1
+SAVE_PENALTY, SWAP_TIME, AM_SHORTFALL_PENALTY = 0.35, 2.5, 3600.0
+
 def solve_imsa_mdp(params, min_am_laps=60):
-    """
-    Solves a Markov Decision Process (MDP) via Backward Induction using
-    class-specific fuel capacity (params['max_fuel']).
-    """
-    total_laps = params["total_laps"]
-    max_fuel = params["max_fuel"]
-    pro_pace = params["pro_pace"]
-    am_pen = params["am_penalty"]
-    deg_slope = params["deg_slope"]
-    p_fcy = params["p_fcy"]
-    fcy_lap_sec = params["fcy_lap_sec"]
-    green_pit = params["green_pit_loss"]
-    fcy_pit = params["fcy_pit_loss"]
+    """Backward induction. policy[lap, fuel_tenths, flag, driver, am_laps_done]."""
+    laps, F, A = int(RACE_SEC / params["pro_pace"]) + 10, params["max_fuel"] * 10, min_am_laps + 1
+    p_fcy, p_clear = params["p_fcy"], 1.0 / max(2, params["avg_fcy_len"])
+    P = np.array([[1 - p_fcy, p_fcy], [p_clear, 1 - p_clear]])
+    am = np.arange(A)
+    tire_age = ((F - np.arange(F + 1)) / 10.0)[:, None]
 
-    am_step = 5
-    max_am_idx = (min_am_laps // am_step) + 1
-    big_penalty = 3600.0
+    short = min_am_laps - am
+    V = np.zeros((F + 1, 2, 2, A), dtype=np.float32)  # fuel, flag, driver, am
+    V[:] = np.where(short > 0, AM_SHORTFALL_PENALTY + 10.0 * short, 0.0)
+    policy = np.zeros((laps + 1, F + 1, 2, 2, A), dtype=np.int8)
 
-    V = np.full((total_laps + 2, max_fuel + 1, 2, 2, max_am_idx), np.inf)
-    policy = np.zeros((total_laps + 1, max_fuel + 1, 2, 2, max_am_idx), dtype=int)
+    for lap in range(laps, 0, -1):
+        V_new = np.empty_like(V)
+        for flag in (0, 1):
+            EV = P[flag, 0] * V[:, 0] + P[flag, 1] * V[:, 1]  # fuel, driver, am
+            for drv in (0, 1):
+                next_am = np.minimum(am + drv, A - 1)
+                pace = params["pro_pace"] + params["am_penalty"] * drv
+                Q = np.full((4, F + 1, A), np.inf, dtype=np.float32)
+                stay = ((0, FCY_BURN, 0.0),) if flag else ((0, PUSH_BURN, 0.0), (1, SAVE_BURN, SAVE_PENALTY))
+                for act, burn, save in stay:
+                    cost = params["fcy_lap_sec"] if flag else pace + save + tire_age[burn:] * params["deg_slope"]
+                    Q[act, burn:] = cost + EV[:F + 1 - burn, drv][:, next_am]
+                base = (params["fcy_lap_sec"] + params["fcy_pit_loss"]) if flag else (pace + params["green_pit_loss"])
+                for act, nd, swap in ((2, drv, 0.0), (3, 1 - drv, SWAP_TIME)):
+                    Q[act] = base + swap + EV[F - (FCY_BURN if flag else PUSH_BURN), nd][next_am]
+                policy[lap, :, flag, drv] = Q.argmin(axis=0)
+                V_new[:, flag, drv] = Q.min(axis=0)
+        V = V_new
+    return policy
 
-    for am_idx in range(max_am_idx):
-        shortfall = max(0, min_am_laps - (am_idx * am_step))
-        V[total_laps + 1, :, :, :, am_idx] = (shortfall / max(1, min_am_laps)) * big_penalty
-
-    p_clear = 1.0 / max(2, params["avg_fcy_len"])
-    P_trans = np.array([
-        [1.0 - p_fcy, p_fcy],
-        [p_clear, 1.0 - p_clear]
-    ])
-
-    for lap in range(total_laps, 0, -1):
-        for fuel in range(0, max_fuel + 1):
-            tire_age = max_fuel - fuel
-            for flag in [0, 1]:
-                for drv in [0, 1]:
-                    drv_pen = am_pen if drv == 1 else 0.0
-                    for am_idx in range(max_am_idx):
-                        next_am = min(max_am_idx - 1, am_idx + (1 if (drv == 1 and lap % am_step == 0) else 0))
-                        best_val = np.inf
-                        best_act = 0
-
-                        # Action 0 (Push) & Action 1 (Fuel Save)
-                        for act, burn, save_pen in [(0, 1.10, 0.0), (1, 1.00, 0.35)]:
-                            if fuel >= burn:
-                                nf = int(round(fuel - burn))
-                                cost = fcy_lap_sec if flag == 1 else (pro_pace + drv_pen + tire_age * deg_slope + save_pen)
-                                fut = (
-                                    P_trans[flag, 0] * V[lap + 1, nf, 0, drv, next_am] +
-                                    P_trans[flag, 1] * V[lap + 1, nf, 1, drv, next_am]
-                                )
-                                if cost + fut < best_val:
-                                    best_val = cost + fut
-                                    best_act = act
-
-                        # Action 2 (Pit Same Driver) & Action 3 (Pit + Swap Driver)
-                        pit_cost = fcy_pit if flag == 1 else green_pit
-                        for act, next_drv, swap_time in [(2, drv, 0.0), (3, 1 - drv, 2.5)]:
-                            cost = (fcy_lap_sec if flag == 1 else (pro_pace + drv_pen)) + pit_cost + swap_time
-                            fut = (
-                                P_trans[flag, 0] * V[lap + 1, max_fuel - 1, 0, next_drv, next_am] +
-                                P_trans[flag, 1] * V[lap + 1, max_fuel - 1, 1, next_drv, next_am]
-                            )
-                            if cost + fut < best_val:
-                                best_val = cost + fut
-                                best_act = act
-
-                        V[lap, fuel, flag, drv, am_idx] = best_val
-                        policy[lap, fuel, flag, drv, am_idx] = best_act
-
-    return policy, V
-
-def simulate_policy_comparison(params, policy, min_am_laps=60, n_sims=3000):
-    """Runs Monte Carlo rollouts comparing the MDP Optimal Policy vs. a Fixed Rule-of-Thumb."""
+def simulate_policy_comparison(params, policy, min_am_laps=60, n_sims=2000):
+    """Both strategies face identical cautions and noise, so the comparison is fair."""
     rng = np.random.default_rng(2026)
-    total_laps = params["total_laps"]
-    max_fuel = params["max_fuel"]
-    am_step = 5
-    max_am_idx = (min_am_laps // am_step) + 1
-    start_drv = 1 if min_am_laps > 0 else 0
+    laps, max_fuel = policy.shape[0] - 1, params["max_fuel"]
+    F, p_clear = max_fuel * 10, 1.0 / max(2, params["avg_fcy_len"])
 
-    mdp_times = np.zeros(n_sims)
-    heuristic_times = np.zeros(n_sims)
+    flags = np.zeros((laps + 1, n_sims), dtype=int)
+    for l in range(1, laps + 1):
+        u = rng.random(n_sims)
+        flags[l] = np.where(flags[l - 1] == 1, u >= p_clear, u < params["p_fcy"])
+    noise = rng.normal(0, 0.35, (laps + 1, n_sims))
+    pit_noise = rng.normal(0, 1.5, (laps + 1, n_sims))
+    heur_thresh = max(5, round(max_fuel * 0.22)) * 10
 
-    for sim in range(n_sims):
-        flags = np.zeros(total_laps + 1, dtype=int)
-        fcy_rem = 0
-        for l in range(1, total_laps + 1):
-            if fcy_rem == 0 and rng.random() < params["p_fcy"]:
-                fcy_rem = rng.integers(3, params["avg_fcy_len"] + 2)
-            if fcy_rem > 0:
-                flags[l] = 1
-                fcy_rem -= 1
-
-        # 1. Rollout MDP Policy
-        t_mdp, fuel, drv, am_laps = 0.0, max_fuel, start_drv, 0
-        for l in range(1, total_laps + 1):
+    def rollout(use_mdp):
+        t = np.zeros(n_sims)
+        done = np.zeros(n_sims)
+        fuel = np.full(n_sims, F)
+        drv = np.full(n_sims, 1 if min_am_laps > 0 else 0)
+        am = np.zeros(n_sims, dtype=int)
+        for l in range(1, laps + 1):
             flag = flags[l]
-            am_idx = 0 if min_am_laps == 0 else min(max_am_idx - 1, am_laps // am_step)
-            act = policy[l, int(round(fuel)), flag, drv, am_idx]
-            drv_pen = params["am_penalty"] if drv == 1 else 0.0
-            tire_age = max_fuel - fuel
-            noise = rng.normal(0, 0.35)
-
-            if act in [0, 1] and fuel >= 1.0:
-                burn = 1.10 if act == 0 else 1.00
-                save_pen = 0.0 if act == 0 else 0.35
-                t_mdp += params["fcy_lap_sec"] if flag == 1 else (params["pro_pace"] + drv_pen + tire_age * params["deg_slope"] + save_pen + noise)
-                fuel -= burn
+            left = RACE_SEC - t
+            active = left > 0
+            if use_mdp:
+                act = policy[policy_lap(left, params, laps), fuel, flag, drv, np.minimum(am, min_am_laps)]
             else:
-                pit_loss = params["fcy_pit_loss"] if flag == 1 else params["green_pit_loss"]
-                swap_pen = 2.5 if act == 3 else 0.0
-                t_mdp += (params["fcy_lap_sec"] if flag == 1 else (params["pro_pace"] + drv_pen)) + pit_loss + swap_pen + rng.normal(0, 1.5)
-                fuel = max_fuel - 1
-                if act == 3:
-                    drv = 1 - drv
-            if drv == 1:
-                am_laps += 1
-        mdp_times[sim] = t_mdp
+                pit_now = (fuel <= 20) | ((flag == 1) & (fuel <= heur_thresh) & (left / (RACE_SEC / params["total_laps"]) > max_fuel - 5))
+                swap = (min_am_laps > 0) & (drv == 1) & (am >= min_am_laps)
+                act = np.where(pit_now, np.where(swap, 3, 2), 0)
+            pit, save = act >= 2, act == 1
+            pace = params["pro_pace"] + params["am_penalty"] * drv
+            green = pace + np.where(
+                pit, params["green_pit_loss"] + pit_noise[l],
+                (F - fuel) / 10 * params["deg_slope"] + save * SAVE_PENALTY + noise[l])
+            yellow = params["fcy_lap_sec"] + pit * (params["fcy_pit_loss"] + pit_noise[l])
+            dur = np.where(flag == 1, yellow, green) + (act == 3) * SWAP_TIME
+            done += np.clip(left / dur, 0, 1)  # includes the part-lap at the flag
+            t += dur
+            am += drv * active
+            burn = np.where(flag == 1, FCY_BURN, np.where(save, SAVE_BURN, PUSH_BURN))
+            fuel = np.where(pit, F - burn, fuel - burn)
+            drv = np.where(act == 3, 1 - drv, drv)
+        return done - np.where(am < min_am_laps, AM_SHORTFALL_PENALTY / params["pro_pace"], 0.0)
 
-        # 2. Rollout Naive Rule-of-Thumb
-        t_heur, fuel, drv, am_laps = 0.0, max_fuel, start_drv, 0
-        fcy_pit_thresh = max(5, int(round(max_fuel * 0.22)))
-        for l in range(1, total_laps + 1):
-            flag = flags[l]
-            drv_pen = params["am_penalty"] if drv == 1 else 0.0
-            tire_age = max_fuel - fuel
-            noise = rng.normal(0, 0.35)
-            pit_now = (fuel <= 2) or (flag == 1 and fuel <= fcy_pit_thresh and (total_laps - l) > (max_fuel - 5))
-
-            if not pit_now:
-                t_heur += params["fcy_lap_sec"] if flag == 1 else (params["pro_pace"] + drv_pen + tire_age * params["deg_slope"] + noise)
-                fuel -= 1.10
-            else:
-                pit_loss = params["fcy_pit_loss"] if flag == 1 else params["green_pit_loss"]
-                swap = (min_am_laps > 0 and drv == 1 and am_laps >= min_am_laps)
-                t_heur += (params["fcy_lap_sec"] if flag == 1 else (params["pro_pace"] + drv_pen)) + pit_loss + (2.5 if swap else 0.0) + rng.normal(0, 1.5)
-                fuel = max_fuel - 1
-                if swap:
-                    drv = 0
-            if drv == 1:
-                am_laps += 1
-        heuristic_times[sim] = t_heur
-
-    return mdp_times, heuristic_times
+    return rollout(True), rollout(False)
