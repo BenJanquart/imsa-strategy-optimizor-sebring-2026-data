@@ -11,7 +11,7 @@ st.caption("Calibrated on Official 2026 Sebring 12-Hour Al Kamel Timing Data | M
 
 # Sidebar Controls
 st.sidebar.header("1. Race & Car Setup")
-csv_path = st.sidebar.text_input("Al Kamel CSV Path", value="23_Time Cards_Race.CSV")
+csv_path = st.sidebar.text_input("Al Kamel CSV Path", value="23_Time Cards_Race.csv")
 target_class = st.sidebar.selectbox("Class", ["GTD", "GTDPRO", "LMP2", "GTP"], index=0)
 car_num = st.sidebar.text_input("Target Car Number", value="023")
 min_am_laps = st.sidebar.slider("Minimum Am Driver Laps (IMSA Rule)", 30, 110, 65, step=5)
