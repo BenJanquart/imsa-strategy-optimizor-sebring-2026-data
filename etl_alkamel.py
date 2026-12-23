@@ -92,14 +92,17 @@ def load_and_calibrate(file_path="23_Time Cards_Race.csv", target_class="GTD", c
     base = np.where(pits["FLAG"] == "FCY", fcy_lap_sec, class_med)
     loss = pits["LAP_SEC"] + pits["NEXT_LAP"] - 2 * base
     g_loss = loss[(pits["FLAG"] == "GF") & loss.between(35, 110)].median()
-    y_loss = loss[(pits["FLAG"] == "FCY") & loss.between(5, 110)].median()
+    # Lap times can't price a yellow-flag stop: the field is slow and bunches up afterwards.
+    # Estimate: the field covers less ground while you're stopped, so scale by lap speed.
+    g_loss = 58.0 if pd.isna(g_loss) else float(g_loss)
+    y_loss = g_loss * pro_pace / fcy_lap_sec
 
     return {
         "total_laps": int(leader["LAP_NUMBER"].max()), "max_fuel": max_fuel,
         "pro_pace": pro_pace, "am_pace": am_pace, "am_penalty": max(0.2, am_pace - pro_pace),
         "deg_slope": deg_slope, "p_fcy": p_fcy, "avg_fcy_len": avg_fcy_len,
         "fcy_lap_sec": fcy_lap_sec,
-        "green_pit_loss": 58.0 if pd.isna(g_loss) else float(g_loss),
-        "fcy_pit_loss": 24.0 if pd.isna(y_loss) else float(y_loss),
+        "green_pit_loss": g_loss,
+        "fcy_pit_loss": y_loss,
         "driver_table": stats, "is_fallback": is_fallback,
     }
