@@ -8,6 +8,7 @@ from strategy_solver import solve_imsa_mdp, simulate_policy_comparison
 st.set_page_config(page_title="IMSA GTD Strategy Optimizer", layout="wide")
 st.title("IMSA Endurance Strategy & Driver-Stint Optimizer")
 st.caption("Calibrated on Official 2026 Sebring 12-Hour Al Kamel Timing Data | Markov Decision Process + Monte Carlo")
+st.markdown("**Made by Ben Janquart**")
 
 # Sidebar Controls
 st.sidebar.header("1. Race & Car Setup")
