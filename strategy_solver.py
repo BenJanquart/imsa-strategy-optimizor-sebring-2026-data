@@ -34,13 +34,15 @@ def solve_imsa_mdp(params, min_am_laps=60):
                 pace = params["pro_pace"] + params["am_penalty"] * drv
                 Q = np.full((4, F + 1, A), np.inf, dtype=np.float32)
                 stay = ((0, FCY_BURN, 0.0),) if flag else ((0, PUSH_BURN, 0.0), (1, SAVE_BURN, SAVE_PENALTY))
+                reserve = 0 if lap == laps else SAVE_BURN  # fuel for the in-lap
                 for act, burn, save in stay:
-                    cost = params["fcy_lap_sec"] if flag else pace + save + tire_age[burn:] * params["deg_slope"]
-                    Q[act, burn:] = cost + EV[:F + 1 - burn, drv][:, next_am]
+                    lo = burn + reserve
+                    cost = params["fcy_lap_sec"] if flag else pace + save + tire_age[lo:] * params["deg_slope"]
+                    Q[act, lo:] = cost + EV[lo - burn:F + 1 - burn, drv][:, next_am]
                 base = (params["fcy_lap_sec"] + params["fcy_pit_loss"]) if flag else (pace + params["green_pit_loss"])
                 for act, nd, swap in ((2, drv, 0.0), (3, 1 - drv, SWAP_TIME)):
-                    Q[act] = base + swap + EV[F - (FCY_BURN if flag else PUSH_BURN), nd][next_am]
-                policy[lap, :, flag, drv] = Q.argmin(axis=0)
+                    Q[act, FCY_BURN if flag else SAVE_BURN:] = base + swap + EV[F, nd][next_am]
+                policy[lap, :, flag, drv] = np.where(np.isfinite(Q.min(axis=0)), Q.argmin(axis=0), 2)
                 V_new[:, flag, drv] = Q.min(axis=0)
         V = V_new
     return policy
@@ -86,7 +88,7 @@ def simulate_policy_comparison(params, policy, min_am_laps=60, n_sims=2000):
             t += dur
             am += drv * active
             burn = np.where(flag == 1, FCY_BURN, np.where(save, SAVE_BURN, PUSH_BURN))
-            fuel = np.where(pit, F - burn, fuel - burn)
+            fuel = np.where(pit, F, fuel - burn)
             drv = np.where(act == 3, 1 - drv, drv)
         return done - np.where(am < min_am_laps, AM_SHORTFALL_PENALTY / params["pro_pace"], 0.0)
 
