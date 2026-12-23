@@ -14,9 +14,10 @@ def parse_lap_time(t):
     except ValueError:
         return np.nan
 
-def load_and_calibrate(file_path="23_Time Cards_Race.CSV", target_class="GTD", car_number="023"):
+def load_and_calibrate(file_path="23_Time Cards_Race.csv", target_class="GTD", car_number="023"):
     """
     Parses an official IMSA Al Kamel Time Cards CSV and extracts:
+    - Class-specific maximum fuel stint length (max_fuel)
     - Driver-specific base pace (Pro vs. Am splits)
     - Tire degradation slope
     - Full Course Yellow (FCY) probability & average caution duration
@@ -41,6 +42,22 @@ def load_and_calibrate(file_path="23_Time Cards_Race.CSV", target_class="GTD", c
     class_df["STINT"] = class_df.groupby("NUMBER")["IN_PIT"].cumsum()
     class_df["STINT_LAP"] = class_df.groupby(["NUMBER", "STINT"]).cumcount() + 1
 
+    # Estimate max fuel stint length from actual green-flag stints in this class
+    stint_summary = class_df.groupby(["NUMBER", "STINT"]).agg(
+        stint_len=("LAP_NUMBER", "count"),
+        fcy_laps=("FLAG", lambda x: (x == "FCY").sum())
+    ).reset_index()
+    green_stints = stint_summary[(stint_summary["fcy_laps"] <= 1) & (stint_summary["stint_len"] >= 20)]
+
+    class_fuel_defaults = {"GTP": 39, "LMP2": 38, "GTD PRO": 33, "GTD": 33}
+    default_tank = class_fuel_defaults.get(target_class, 33)
+
+    if len(green_stints) >= 5:
+        measured_max = int(round(np.percentile(green_stints["stint_len"], 90))) + 2
+        max_fuel = int(np.clip(measured_max, 28, 45))
+    else:
+        max_fuel = default_tank
+
     # Filter clean green-flag racing laps
     green = class_df[
         (class_df["FLAG"] == "GF") &
@@ -53,7 +70,7 @@ def load_and_calibrate(file_path="23_Time Cards_Race.CSV", target_class="GTD", c
     clean_green = green[green["LAP_SEC"] < class_med * 1.07].copy()
 
     # Tire degradation slope across stints
-    deg_sample = clean_green[clean_green["STINT_LAP"].between(2, 28)]
+    deg_sample = clean_green[clean_green["STINT_LAP"].between(2, max_fuel - 4)]
     if len(deg_sample) > 10:
         deg_slope, base_class_pace = np.polyfit(deg_sample["STINT_LAP"], deg_sample["LAP_SEC"], 1)
         deg_slope = max(0.015, float(deg_slope))
@@ -105,6 +122,7 @@ def load_and_calibrate(file_path="23_Time Cards_Race.CSV", target_class="GTD", c
 
     return {
         "total_laps": total_laps,
+        "max_fuel": max_fuel,
         "pro_pace": pro_pace,
         "am_pace": am_pace,
         "am_penalty": max(0.2, am_pace - pro_pace),
@@ -116,3 +134,4 @@ def load_and_calibrate(file_path="23_Time Cards_Race.CSV", target_class="GTD", c
         "fcy_pit_loss": 24.0 if np.isnan(fcy_pit_loss) else fcy_pit_loss,
         "driver_table": driver_stats
     }
+
