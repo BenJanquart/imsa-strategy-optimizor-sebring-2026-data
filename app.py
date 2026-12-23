@@ -33,7 +33,7 @@ except Exception as e:
 # Top KPI Cards
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Pro Closer Pace", f"{params['pro_pace']:.2f}s", f"Am Delta: +{params['am_penalty']:.2f}s/lap")
-c2.metric("Tire Degradation", f"+{params['deg_slope']:.4f}s / lap")
+c2.metric("Tire Degradation", f"+{params['deg_slope']:.4f}s / lap", f"Max Fuel Stint: {params['max_fuel']} laps")
 c3.metric("FCY Hazard Rate", f"{params['p_fcy']*100:.2f}% / lap", f"Avg {params['avg_fcy_len']} laps")
 win_rate = np.mean(mdp_times < heur_times) * 100
 time_saved = np.median(heur_times) - np.median(mdp_times)
