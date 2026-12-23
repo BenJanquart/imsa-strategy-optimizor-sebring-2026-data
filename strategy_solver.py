@@ -2,16 +2,11 @@ import numpy as np
 
 def solve_imsa_mdp(params, min_am_laps=60):
     """
-    Solves a Markov Decision Process (MDP) via Backward Induction.
-    Tracks: (lap, fuel_remaining, flag_state, am_laps_bucket)
-    Actions:
-      0 = Stay Out (Push)
-      1 = Stay Out (Fuel Save)
-      2 = Pit Now (Keep Current Driver)
-      3 = Pit Now (Driver Swap: Am <-> Pro)
+    Solves a Markov Decision Process (MDP) via Backward Induction using
+    class-specific fuel capacity (params['max_fuel']).
     """
     total_laps = params["total_laps"]
-    max_fuel = 33
+    max_fuel = params["max_fuel"]
     pro_pace = params["pro_pace"]
     am_pen = params["am_penalty"]
     deg_slope = params["deg_slope"]
@@ -20,19 +15,16 @@ def solve_imsa_mdp(params, min_am_laps=60):
     green_pit = params["green_pit_loss"]
     fcy_pit = params["fcy_pit_loss"]
 
-    # Discretize Am drive-time progress into 5-lap buckets up to min_am_laps
     am_step = 5
     max_am_idx = (min_am_laps // am_step) + 1
-    big_penalty = 3600.0  # 1-hour penalty if IMSA minimum Am drive-time is missed
+    big_penalty = 3600.0
 
-    # State: [lap, fuel, flag (0=GF, 1=FCY), driver (0=Pro, 1=Am), am_bucket]
     V = np.full((total_laps + 2, max_fuel + 1, 2, 2, max_am_idx), np.inf)
     policy = np.zeros((total_laps + 1, max_fuel + 1, 2, 2, max_am_idx), dtype=int)
 
-    # Terminal condition at checkered flag: penalize if Am minimum drive-time isn't met
     for am_idx in range(max_am_idx):
         shortfall = max(0, min_am_laps - (am_idx * am_step))
-        V[total_laps + 1, :, :, :, am_idx] = (shortfall / min_am_laps) * big_penalty
+        V[total_laps + 1, :, :, :, am_idx] = (shortfall / max(1, min_am_laps)) * big_penalty
 
     p_clear = 1.0 / max(2, params["avg_fcy_len"])
     P_trans = np.array([
@@ -44,7 +36,7 @@ def solve_imsa_mdp(params, min_am_laps=60):
         for fuel in range(0, max_fuel + 1):
             tire_age = max_fuel - fuel
             for flag in [0, 1]:
-                for drv in [0, 1]:  # 0 = Pro, 1 = Am
+                for drv in [0, 1]:
                     drv_pen = am_pen if drv == 1 else 0.0
                     for am_idx in range(max_am_idx):
                         next_am = min(max_am_idx - 1, am_idx + (1 if (drv == 1 and lap % am_step == 0) else 0))
@@ -85,15 +77,15 @@ def simulate_policy_comparison(params, policy, min_am_laps=60, n_sims=3000):
     """Runs Monte Carlo rollouts comparing the MDP Optimal Policy vs. a Fixed Rule-of-Thumb."""
     rng = np.random.default_rng(2026)
     total_laps = params["total_laps"]
-    max_fuel = 33
+    max_fuel = params["max_fuel"]
     am_step = 5
     max_am_idx = (min_am_laps // am_step) + 1
+    start_drv = 1 if min_am_laps > 0 else 0
 
     mdp_times = np.zeros(n_sims)
     heuristic_times = np.zeros(n_sims)
 
     for sim in range(n_sims):
-        # Generate shared random race caution sequence so comparison is apples-to-apples
         flags = np.zeros(total_laps + 1, dtype=int)
         fcy_rem = 0
         for l in range(1, total_laps + 1):
@@ -103,11 +95,11 @@ def simulate_policy_comparison(params, policy, min_am_laps=60, n_sims=3000):
                 flags[l] = 1
                 fcy_rem -= 1
 
-        # 1. Rollout MDP Policy (starts with Am driver to clear minimum drive time early)
-        t_mdp, fuel, drv, am_laps = 0.0, max_fuel, 1, 0
+        # 1. Rollout MDP Policy
+        t_mdp, fuel, drv, am_laps = 0.0, max_fuel, start_drv, 0
         for l in range(1, total_laps + 1):
             flag = flags[l]
-            am_idx = min(max_am_idx - 1, am_laps // am_step)
+            am_idx = 0 if min_am_laps == 0 else min(max_am_idx - 1, am_laps // am_step)
             act = policy[l, int(round(fuel)), flag, drv, am_idx]
             drv_pen = params["am_penalty"] if drv == 1 else 0.0
             tire_age = max_fuel - fuel
@@ -129,25 +121,28 @@ def simulate_policy_comparison(params, policy, min_am_laps=60, n_sims=3000):
                 am_laps += 1
         mdp_times[sim] = t_mdp
 
-        # 2. Rollout Naive Rule-of-Thumb (Fixed 30-lap stints, pits on any FCY within 5 laps, swaps Am out after 65 laps)
-        t_heur, fuel, drv, am_laps = 0.0, max_fuel, 1, 0
+        # 2. Rollout Naive Rule-of-Thumb
+        t_heur, fuel, drv, am_laps = 0.0, max_fuel, start_drv, 0
+        fcy_pit_thresh = max(5, int(round(max_fuel * 0.22)))
         for l in range(1, total_laps + 1):
             flag = flags[l]
             drv_pen = params["am_penalty"] if drv == 1 else 0.0
             tire_age = max_fuel - fuel
             noise = rng.normal(0, 0.35)
-            pit_now = (fuel <= 2) or (flag == 1 and fuel <= 7 and (total_laps - l) > 25)
+            pit_now = (fuel <= 2) or (flag == 1 and fuel <= fcy_pit_thresh and (total_laps - l) > (max_fuel - 5))
 
             if not pit_now:
                 t_heur += params["fcy_lap_sec"] if flag == 1 else (params["pro_pace"] + drv_pen + tire_age * params["deg_slope"] + noise)
                 fuel -= 1.10
             else:
                 pit_loss = params["fcy_pit_loss"] if flag == 1 else params["green_pit_loss"]
-                swap = (drv == 1 and am_laps >= min_am_laps)
+                swap = (min_am_laps > 0 and drv == 1 and am_laps >= min_am_laps)
                 t_heur += (params["fcy_lap_sec"] if flag == 1 else (params["pro_pace"] + drv_pen)) + pit_loss + (2.5 if swap else 0.0) + rng.normal(0, 1.5)
                 fuel = max_fuel - 1
                 if swap:
                     drv = 0
+            if drv == 1:
+                am_laps += 1
         heuristic_times[sim] = t_heur
 
     return mdp_times, heuristic_times
