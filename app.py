@@ -69,6 +69,10 @@ c3.metric("FCY Hazard Rate", f"{params['p_fcy']*100:.2f}% / lap")
 c3.caption(f"Average caution: {params['avg_fcy_len']} laps")
 c4.metric("MDP Win Rate vs. Rule-of-Thumb", f"{np.mean(mdp_times > heur_times)*100:.1f}%")
 c4.caption(f"Average gain: {np.mean(mdp_times - heur_times):+.2f} laps")
+with st.expander("Model inputs (check these if a call looks wrong)"):
+    st.json({k: round(float(params[k]), 2) for k in
+             ["green_pit_loss", "fcy_pit_loss", "fcy_lap_sec", "avg_fcy_len", "p_fcy", "max_fuel", "total_laps"]})
+
 st.divider()
 
 CALLS = [("STAY OUT — PUSH PACE", "green"),
